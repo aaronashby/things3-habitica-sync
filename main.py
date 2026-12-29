@@ -42,6 +42,14 @@ def due_date(task):
     deadline = task.get("deadline")
     return f"{deadline}T12:00:00Z" if deadline else ""
 
+def notes_with_project(task):
+    project = task.get("project_title")
+    if not project and task.get("heading"):
+        # Tasks under a heading get their project from the heading
+        project = things.get(task["heading"]).get("project_title")
+    parts = [task.get("notes", ""), f"Project: {project}" if project else ""]
+    return "\n\n".join(p for p in parts if p)
+
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
 
 def save():
@@ -53,8 +61,9 @@ for t in things.todos():  # incomplete by default
         items = checklist(t["uuid"])
         priority = difficulty(t)
         date = due_date(t)
+        notes = notes_with_project(t)
         body = {
-            "type": "todo", "text": t["title"], "notes": t.get("notes", ""),
+            "type": "todo", "text": t["title"], "notes": notes,
             "checklist": items, "priority": priority,
         }
         if date:
@@ -63,10 +72,11 @@ for t in things.todos():  # incomplete by default
         state[t["uuid"]] = {
             "id": task["id"], "done": False,
             "checklist": items, "priority": priority, "date": date,
+            "notes": notes,
         }
         save()
 
-# Checklist, difficulty or due date changes in Things -> update Habitica
+# Checklist, difficulty, due date or note changes in Things -> update Habitica
 for uuid, entry in state.items():
     t = things.get(uuid)
     if not t or entry["done"]:
@@ -81,6 +91,9 @@ for uuid, entry in state.items():
     date = due_date(t)
     if date != entry.get("date", ""):
         changes["date"] = date  # "" clears a removed deadline
+    notes = notes_with_project(t)
+    if notes != entry.get("notes"):
+        changes["notes"] = notes
     if changes:
         call("PUT", f"/tasks/{entry['id']}", changes)
         entry.update(changes)
