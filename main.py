@@ -50,6 +50,13 @@ def notes_with_project(task):
     parts = [task.get("notes", ""), f"Project: {project}" if project else ""]
     return "\n\n".join(p for p in parts if p)
 
+def is_trashed(task):
+    # A task is also in the Trash if its heading or project is
+    if task.get("trashed"):
+        return True
+    parent = task.get("heading") or task.get("project")
+    return bool(parent) and is_trashed(things.get(parent))
+
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
 
 def save():
@@ -74,18 +81,29 @@ for n, t in enumerate(new_tasks, 1):
     state[t["uuid"]] = {
         "id": task["id"], "done": False,
         "checklist": items, "priority": priority, "date": date,
-        "notes": notes,
+        "notes": notes, "text": t["title"],
     }
     save()
 
-# Checklist, difficulty, due date or note changes in Things -> update Habitica
+# Edits and cancellations in Things -> update or delete in Habitica
 print(f"Checking {len(state)} synced tasks for changes...")
-updated = completed = 0
-for uuid, entry in state.items():
+updated = completed = deleted = 0
+for uuid, entry in list(state.items()):  # copy, since entries can be removed
     t = things.get(uuid)
     if not t or entry["done"]:
         continue
+    # A task completed and then trashed still gets scored below
+    trashed = t["status"] == "incomplete" and is_trashed(t)
+    if t["status"] == "canceled" or trashed:
+        print(f"  Deleting {'trashed' if trashed else 'canceled'} task {t['title']}")
+        deleted += 1
+        call("DELETE", f"/tasks/{entry['id']}")
+        del state[uuid]  # if restored in Things, it is uploaded again
+        save()
+        continue
     changes = {}
+    if t["title"] != entry.get("text"):
+        changes["text"] = t["title"]
     items = checklist(uuid)
     if items != entry.get("checklist", []):
         changes["checklist"] = items
@@ -115,4 +133,4 @@ for uuid, entry in state.items():
         entry["done"] = True
         save()
 
-print(f"Done: {len(new_tasks)} added, {updated} updated, {completed} completed.")
+print(f"Done: {len(new_tasks)} added, {updated} updated, {completed} completed, {deleted} deleted.")
