@@ -13,6 +13,8 @@ HEADERS = {
     "x-client": f"{USER}-ThingsSync",
 }
 STATE = Path.home() / ".things-habitica.json"
+# First word of a Things tag -> Habitica difficulty
+DIFFICULTY = {"Trivial": 0.1, "Easy": 1, "Medium": 1.5, "Hard": 2}
 
 def call(method, path, body=None):
     r = requests.request(method, API + path, headers=HEADERS, json=body, timeout=30)
@@ -27,6 +29,19 @@ def checklist(uuid):
         if i["status"] != "canceled"
     ]
 
+def difficulty(task):
+    found = [
+        DIFFICULTY[tag.split()[0]]
+        for tag in task.get("tags", [])
+        if tag.split()[0] in DIFFICULTY
+    ]
+    return max(found, default=1)  # no difficulty tag: Easy
+
+def due_date(task):
+    # Noon UTC keeps the date from shifting a day in your time zone
+    deadline = task.get("deadline")
+    return f"{deadline}T12:00:00Z" if deadline else ""
+
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
 
 def save():
@@ -36,21 +51,39 @@ def save():
 for t in things.todos():  # incomplete by default
     if t["uuid"] not in state:
         items = checklist(t["uuid"])
-        task = call("POST", "/tasks/user", {
+        priority = difficulty(t)
+        date = due_date(t)
+        body = {
             "type": "todo", "text": t["title"], "notes": t.get("notes", ""),
-            "checklist": items,
-        })
-        state[t["uuid"]] = {"id": task["id"], "done": False, "checklist": items}
+            "checklist": items, "priority": priority,
+        }
+        if date:
+            body["date"] = date
+        task = call("POST", "/tasks/user", body)
+        state[t["uuid"]] = {
+            "id": task["id"], "done": False,
+            "checklist": items, "priority": priority, "date": date,
+        }
         save()
 
-# Checklist changes in Things -> replace the Habitica checklist
+# Checklist, difficulty or due date changes in Things -> update Habitica
 for uuid, entry in state.items():
-    if entry["done"]:
+    t = things.get(uuid)
+    if not t or entry["done"]:
         continue
+    changes = {}
     items = checklist(uuid)
     if items != entry.get("checklist", []):
-        call("PUT", f"/tasks/{entry['id']}", {"checklist": items})
-        entry["checklist"] = items
+        changes["checklist"] = items
+    priority = difficulty(t)
+    if priority != entry.get("priority", 1):
+        changes["priority"] = priority
+    date = due_date(t)
+    if date != entry.get("date", ""):
+        changes["date"] = date  # "" clears a removed deadline
+    if changes:
+        call("PUT", f"/tasks/{entry['id']}", changes)
+        entry.update(changes)
         save()
 
 # Completed in Things -> check off in Habitica
