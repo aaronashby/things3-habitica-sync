@@ -56,27 +56,31 @@ def save():
     STATE.write_text(json.dumps(state))
 
 # New Things tasks -> Habitica to-dos
-for t in things.todos():  # incomplete by default
-    if t["uuid"] not in state:
-        items = checklist(t["uuid"])
-        priority = difficulty(t)
-        date = due_date(t)
-        notes = notes_with_project(t)
-        body = {
-            "type": "todo", "text": t["title"], "notes": notes,
-            "checklist": items, "priority": priority,
-        }
-        if date:
-            body["date"] = date
-        task = call("POST", "/tasks/user", body)
-        state[t["uuid"]] = {
-            "id": task["id"], "done": False,
-            "checklist": items, "priority": priority, "date": date,
-            "notes": notes,
-        }
-        save()
+new_tasks = [t for t in things.todos() if t["uuid"] not in state]  # incomplete by default
+print(f"Uploading {len(new_tasks)} new tasks...")
+for n, t in enumerate(new_tasks, 1):
+    print(f"  [{n}/{len(new_tasks)}] {t['title']}")
+    items = checklist(t["uuid"])
+    priority = difficulty(t)
+    date = due_date(t)
+    notes = notes_with_project(t)
+    body = {
+        "type": "todo", "text": t["title"], "notes": notes,
+        "checklist": items, "priority": priority,
+    }
+    if date:
+        body["date"] = date
+    task = call("POST", "/tasks/user", body)
+    state[t["uuid"]] = {
+        "id": task["id"], "done": False,
+        "checklist": items, "priority": priority, "date": date,
+        "notes": notes,
+    }
+    save()
 
 # Checklist, difficulty, due date or note changes in Things -> update Habitica
+print(f"Checking {len(state)} synced tasks for changes...")
+updated = completed = 0
 for uuid, entry in state.items():
     t = things.get(uuid)
     if not t or entry["done"]:
@@ -95,6 +99,8 @@ for uuid, entry in state.items():
     if notes != entry.get("notes"):
         changes["notes"] = notes
     if changes:
+        print(f"  Updating {t['title']} ({', '.join(changes)})")
+        updated += 1
         call("PUT", f"/tasks/{entry['id']}", changes)
         entry.update(changes)
         save()
@@ -103,6 +109,10 @@ for uuid, entry in state.items():
 for uuid, entry in state.items():
     t = things.get(uuid)
     if t and t["status"] == "completed" and not entry["done"]:
+        print(f"  Completing {t['title']}")
+        completed += 1
         call("POST", f"/tasks/{entry['id']}/score/up")
         entry["done"] = True
         save()
+
+print(f"Done: {len(new_tasks)} added, {updated} updated, {completed} completed.")
